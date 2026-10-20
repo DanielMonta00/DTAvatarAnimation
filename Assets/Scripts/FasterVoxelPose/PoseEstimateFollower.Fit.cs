@@ -2,7 +2,10 @@ using System.Globalization;
 using System.Text;
 using UnityEngine;
 
-// The size of the capsule. The follower decides WHERE the capsule is; this part decides how big, from the body the pose model found.
+// The size of the capsule (or cylinder). The follower decides WHERE the object is; this part decides how big, from the body the pose model found.
+// It is the same for Unity's capsule and Unity's cylinder (CylinderOperatorPete): the shape only changes which solid the body has to be inside
+// (FvpCapsuleFit.Solid), never where the numbers come from. The capsule's radius AND height follow the body; the cylinder's height and place
+// on the floor stay as authored and only its radius follows (Fit Height).
 // THE SIZE IS A FUNCTION OF THE DETECTED SKELETON ONLY. Inputs: the 15 joints of the followed person in the pose source's estimates, and the
 // settings on this component (margin, limits, shrink time). Not the Truth Avatar (it only measures, in MeasureFit, and moves nothing), not the
 // scene's colliders or renderers, not the authored size (except as the size to go back to while no skeleton is followed, and, with Fit
@@ -25,6 +28,7 @@ public sealed partial class PoseEstimateFollower
     Vector3 fitAuthoredScale;
     float fitAuthoredY;
     int fitBodyId = int.MinValue;
+    bool fitCylinder;
     long fitFrames, fitInsideFrames, fitClampedFrames;
 
     // The size drawn (radius of the cylinder, tip to tip) while a person is followed; and, with a truth avatar, how far the real body
@@ -34,6 +38,14 @@ public sealed partial class PoseEstimateFollower
     public readonly FvpHistogram FitShortfallMetres = new FvpHistogram(0f, 1f, 200);
 
     public bool FitActive => fitReady;
+    public bool FitIsCylinder => fitCylinder;
+    // A cylinder is fitted on its visible mesh; with Fit Inside Collider (and a height that is fitted too) also on its inscribed CapsuleCollider. With the
+    // height fixed the collider is not asked for: its rounded lower end has no width at the floor-level tip, so the feet would blow the radius up.
+    public FvpCapsuleFit.Solid FitSolid => fitCylinder ? (fitInsideCollider && capsule != null && !FitHeightFixed ? FvpCapsuleFit.Solid.Cylinder : FvpCapsuleFit.Solid.CylinderMeshOnly) : FvpCapsuleFit.Solid.Capsule;
+    string FitNoun => fitCylinder ? "cylinder" : "capsule";
+    // Only the radius follows the body: the height and the place on the floor stay as authored (a cylinder by default)
+    public bool FitHeightFixed => fitHeight == FitHeightChoice.AsAuthored || (fitHeight == FitHeightChoice.Auto && fitCylinder);
+    public bool FitOutside => sizer.Outside;
     public string FitStatus => fitWhy;
     public FvpCapsuleFit.Shape FitShape => sizer.Current;
     public bool FitClamped => sizer.Clamped;
@@ -45,11 +57,14 @@ public sealed partial class PoseEstimateFollower
         fitReady = false;
         if (!fitToPerson) { fitWhy = "off"; return; }
 
-        bool upright = Vector3.Dot(transform.up, Vector3.up) > 0.999f;
-        bool capsuleMesh = TryGetComponent(out MeshFilter mf) && mf.sharedMesh != null && mf.sharedMesh.name == "Capsule";
+        // which solid: the mesh decides (Unity's cylinder carries a CapsuleCollider, so the collider cannot), unless Fit Shape says
+        string meshName = TryGetComponent(out MeshFilter mf) && mf.sharedMesh != null ? mf.sharedMesh.name : "";
         bool capsuleCollider = capsule != null && capsule.direction == 1;
-        if (!upright) fitWhy = "the object is tilted: the fit needs a capsule whose axis is the world's up";
-        else if (!capsuleMesh && !capsuleCollider) fitWhy = "the object is not a capsule (no CapsuleCollider along Y, and not Unity's capsule mesh)";
+        bool upright = Vector3.Dot(transform.up, Vector3.up) > 0.999f;
+        fitCylinder = fitShape == FitShapeChoice.Cylinder || (fitShape == FitShapeChoice.Auto && meshName == "Cylinder");
+        bool known = fitShape != FitShapeChoice.Auto || meshName == "Cylinder" || meshName == "Capsule" || capsuleCollider;
+        if (!upright) fitWhy = "the object is tilted: the fit needs a capsule or cylinder whose axis is the world's up";
+        else if (!known) fitWhy = "the object is neither a capsule nor a cylinder (no CapsuleCollider along Y, and not Unity's capsule or cylinder mesh; Fit Shape can say which it is)";
         else fitWhy = "";
         if (fitWhy.Length > 0)
         {
@@ -57,8 +72,8 @@ public sealed partial class PoseEstimateFollower
             return;
         }
         if (capsule != null && (Mathf.Abs(capsule.radius - FvpCapsuleFit.MeshRadius) > 0.01f || Mathf.Abs(capsule.height - 2f * FvpCapsuleFit.MeshHalfHeight) > 0.01f))
-            Debug.LogWarning($"[PoseEstimateFollower] '{name}': its CapsuleCollider is radius {capsule.radius:F2} / height {capsule.height:F2}, not the 0.5 / 2 of Unity's capsule mesh. " +
-                             "The fit sizes the MESH (the bubble you see) so that the body is inside it; the collider scales with it but is not the same solid.", this);
+            Debug.LogWarning($"[PoseEstimateFollower] '{name}': its CapsuleCollider is radius {capsule.radius:F2} / height {capsule.height:F2}, not the 0.5 / 2 of Unity's {FitNoun} mesh. " +
+                             $"The fit sizes the MESH (the bubble you see) so that the body is inside it; the collider scales with it but is not the same solid.", this);
 
         Vector3 ls = transform.lossyScale;
         float halfHeight = FvpCapsuleFit.MeshHalfHeight * Mathf.Abs(ls.y);
@@ -98,6 +113,8 @@ public sealed partial class PoseEstimateFollower
         sizer.minHeight = fitMinHeight;
         sizer.shrinkSeconds = fitShrinkSeconds;
         sizer.followBottom = fitBottom;
+        sizer.solid = FitSolid;
+        sizer.fixedHeight = FitHeightFixed;
     }
 
     // A new estimate that matched the followed person: take that person's joints.
@@ -131,6 +148,15 @@ public sealed partial class PoseEstimateFollower
         transform.localScale = new Vector3(sx / Mathf.Max(1e-4f, Mathf.Abs(parent.x)), sy / Mathf.Max(1e-4f, Mathf.Abs(parent.y)), sx / Mathf.Max(1e-4f, Mathf.Abs(parent.z)));
         Vector3 p = transform.position;
         p.y = s.Centre;
+
+        // Nobody followed and back at the authored size: exactly as authored (an authored cylinder that is a little oval, 1 x 0.95, is the
+        // round fitted one only while a body is fitted)
+        FvpCapsuleFit.Shape a = sizer.Authored;
+        if (!following && sizer.BallCount == 0 && Mathf.Abs(s.radius - a.radius) < 2e-3f && Mathf.Abs(s.top - a.top) < 2e-3f && Mathf.Abs(s.bottom - a.bottom) < 2e-3f)
+        {
+            transform.localScale = fitAuthoredScale;
+            p.y = fitAuthoredY;
+        }
         transform.position = p;
 
         if (following)
@@ -156,7 +182,8 @@ public sealed partial class PoseEstimateFollower
             truthBalls[n++] = new FvpCapsuleFit.Ball(Mathf.Sqrt(dx * dx + dz * dz), truth.joints[j].y, FvpCapsuleFit.JointRadius[j]);
         }
         if (n == 0) return;
-        float need = FvpCapsuleFit.RequiredRadius(truthBalls, n, 0f, s.bottom, s.top);
+        // a height that is not fitted: the reach of an ankle under the floor tip is not something the radius could take in, as in the fit itself
+        float need = FvpCapsuleFit.RequiredRadius(truthBalls, n, 0f, s.bottom, s.top, sizer.solid, FitHeightFixed, out _);
         fitFrames++;
         if (need <= s.radius + 1e-4f) fitInsideFrames++;
         else FitShortfallMetres.Add(float.IsInfinity(need) ? 1f : need - s.radius);
@@ -165,16 +192,17 @@ public sealed partial class PoseEstimateFollower
     void AppendFitReport(StringBuilder sb)
     {
         if (!fitToPerson) return;
-        if (!fitReady) { sb.Append("  capsule size: not fitted - ").Append(fitWhy).Append('\n'); return; }
-        if (FitRadiusMetres.Count == 0) { sb.Append("  capsule size: fitted, but nobody was followed\n"); return; }
+        if (!fitReady) { sb.Append("  ").Append(FitNoun).Append(" size: not fitted - ").Append(fitWhy).Append('\n'); return; }
+        if (FitRadiusMetres.Count == 0) { sb.Append("  ").Append(FitNoun).Append(" size: fitted, but nobody was followed\n"); return; }
         CultureInfo inv = CultureInfo.InvariantCulture;
-        sb.AppendFormat(inv, "  capsule size, fitted to the estimated body: radius median {0:F2} m, p95 {1:F2}, max {2:F2};  tip to tip median {3:F2} m, p95 {4:F2}, max {5:F2};  at the radius limit {6:F1} % of the time\n",
-            FitRadiusMetres.Percentile(0.5f), FitRadiusMetres.Percentile(0.95f), FitRadiusMetres.Max,
-            FitHeightMetres.Percentile(0.5f), FitHeightMetres.Percentile(0.95f), FitHeightMetres.Max,
+        string height = FitHeightFixed ? string.Format(inv, "height as authored ({0:F2} m, not fitted)", FitHeightMetres.Percentile(0.5f))
+                                       : string.Format(inv, "tip to tip median {0:F2} m, p95 {1:F2}, max {2:F2}", FitHeightMetres.Percentile(0.5f), FitHeightMetres.Percentile(0.95f), FitHeightMetres.Max);
+        sb.AppendFormat(inv, "  " + FitNoun + " size, fitted to the estimated body: radius median {0:F2} m, p95 {1:F2}, max {2:F2};  {3};  at the radius limit {4:F1} % of the time\n",
+            FitRadiusMetres.Percentile(0.5f), FitRadiusMetres.Percentile(0.95f), FitRadiusMetres.Max, height,
             100.0 * fitClampedFrames / System.Math.Max(1L, FitRadiusMetres.Count));
         if (fitFrames > 0)
         {
-            sb.AppendFormat(inv, "  the real operator's whole body (every joint with its reach, no margin) inside the capsule that is drawn: {0:F1} % of {1} frames",
+            sb.AppendFormat(inv, "  the real operator's whole body (every joint with its reach, no margin) inside the " + FitNoun + " that is drawn: {0:F1} % of {1} frames",
                 100.0 * fitInsideFrames / fitFrames, fitFrames);
             if (FitShortfallMetres.Count > 0)
                 sb.AppendFormat(inv, ";  when it was not, it needed {0:F1} cm more radius (median), {1:F1} cm at p95, {2:F1} cm at worst",

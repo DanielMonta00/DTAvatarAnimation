@@ -22,12 +22,14 @@ public sealed partial class PoseEstimateFollower
 
     // One piece of the bubble: a mesh under this object. For the outline it is taken as a capsule in its own local space (axis along local Y,
     // the radius and length of its bounds): the built-in capsule is exactly that, a sphere is the same with no length, anything else is the
-    // nearest capsule. For the afterwards render the mesh and its materials are drawn as they are.
+    // nearest capsule; Unity's cylinder mesh is a cylinder with flat caps (the nearest capsule would round its ends off). For the afterwards
+    // render the mesh and its materials are drawn as they are.
     struct BubblePart
     {
         public Transform t;
         public Vector3 centre;       // local
-        public float rho, half;      // local: end-sphere radius, distance from the centre to the centre of an end sphere
+        public float rho, half;      // local: end-sphere radius, distance from the centre to the centre of an end sphere (flat: the radius, half the height)
+        public bool flat;            // a cylinder: flat caps
         public int queue;            // the material's render queue: drawn in the order the cameras draw them
         public Color color;          // the material's colour, alpha included
     }
@@ -94,7 +96,8 @@ public sealed partial class PoseEstimateFollower
                 t = r.transform, centre = b.center, rho = Mathf.Max(b.extents.x, b.extents.z),
                 queue = m != null ? m.renderQueue : 3000, color = MaterialColor(m),
             };
-            p.half = Mathf.Max(0f, b.extents.y - p.rho);
+            p.flat = mf.sharedMesh.name == "Cylinder";
+            p.half = p.flat ? b.extents.y : Mathf.Max(0f, b.extents.y - p.rho);
             if (p.rho > 1e-4f) parts.Add(p);
         }
         // as the cameras draw them: by render queue, the wider one first when the queues are equal (it is the outer one)
@@ -150,7 +153,8 @@ public sealed partial class PoseEstimateFollower
             {
                 BubblePart part = parts[k];
                 if (part.t == null) continue;
-                int n = display.CapsuleOutline(v, part.t.localToWorldMatrix, part.t.worldToLocalMatrix, part.centre, part.rho, part.half, out Vector2[] poly);
+                int n = part.flat ? display.CylinderOutline(v, part.t.localToWorldMatrix, part.t.worldToLocalMatrix, part.centre, part.rho, part.half, out Vector2[] poly)
+                                  : display.CapsuleOutline(v, part.t.localToWorldMatrix, part.t.worldToLocalMatrix, part.centre, part.rho, part.half, out poly);
                 if (n < 3) continue;
 
                 Color c = tinted ? notTrackingTint : part.color;        // grey while the operator is not followed, as the real renderers are

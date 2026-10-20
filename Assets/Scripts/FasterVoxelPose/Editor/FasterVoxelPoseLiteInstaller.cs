@@ -6,50 +6,78 @@ using UnityEngine;
 using UnityEngine.SceneManagement;
 using Debug = UnityEngine.Debug;
 
-// Tools > FasterVoxelPose: the lean estimator and the follower that puts CapsuleOperatorPete on the operator as the models see them.
+// Tools > FasterVoxelPose: the lean estimator and the follower that puts CapsuleOperatorPete and CylinderOperatorPete on the operator as the models see them.
 // The scene is gitignored and usually open with unsaved work, so nothing here saves it: the scene is only marked dirty, like the
 // other installers do (and everything is undoable).
 public static class FasterVoxelPoseLiteInstaller
 {
     public const string LiteName = "FasterVoxelPoseLite";
     public const string CapsuleName = "CapsuleOperatorPete";
+    public const string CylinderName = "CylinderOperatorPete";
     public const string OperatorName = "OperatorPete";
 
-    [MenuItem("Tools/FasterVoxelPose/Real-time operator capsule (lean estimator + follower on CapsuleOperatorPete)")]
+    [MenuItem("Tools/FasterVoxelPose/Real-time operator capsule (lean estimator + follower on CapsuleOperatorPete and CylinderOperatorPete)")]
     public static void InstallAll()
     {
         Scene scene = SceneManager.GetActiveScene();
-        GameObject capsule = FindObject(scene, CapsuleName);
-        if (capsule == null)
+        var bubbles = new System.Collections.Generic.List<GameObject>();
+        foreach (string n in new[] { CapsuleName, CylinderName })
         {
-            EditorUtility.DisplayDialog("Real-time operator capsule", $"No '{CapsuleName}' in scene '{scene.name}'. Open the scene that has it, or use " +
+            GameObject found = FindObject(scene, n);
+            if (found != null) bubbles.Add(found);
+        }
+        if (bubbles.Count == 0)
+        {
+            EditorUtility.DisplayDialog("Real-time operator capsule", $"No '{CapsuleName}' or '{CylinderName}' in scene '{scene.name}'. Open the scene that has them, or use " +
                 "Tools > FasterVoxelPose > Attach pose follower to the selected object.", "OK");
             return;
         }
 
         FasterVoxelPoseLite lite = EnsureLite(scene, out bool createdLite);
-        PoseEstimateFollower follower = AttachFollower(capsule, out bool createdFollower);
         Animator pete = FindOperatorAnimator(scene);
-        if (follower.truthAvatar == null && pete != null)
+        var followers = new System.Collections.Generic.List<PoseEstimateFollower>();
+        var added = new System.Collections.Generic.List<string>();
+        foreach (GameObject go in bubbles)
         {
-            Undo.RecordObject(follower, "Wire the truth avatar");
-            follower.truthAvatar = pete;
+            PoseEstimateFollower f = AttachFollower(go, out bool createdFollower);
+            if (f.truthAvatar == null && pete != null)
+            {
+                Undo.RecordObject(f, "Wire the truth avatar");
+                f.truthAvatar = pete;
+            }
+            followers.Add(f);
+            added.Add($"{(createdFollower ? "Added" : "Found")} on '{go.name}'");
+            EditorUtility.SetDirty(f);
+        }
+
+        // Two objects around the same operator: they must be allowed to follow the same person (otherwise the second one takes somebody else or nobody)
+        if (followers.Count > 1 && !followers.Any(f => f.shareOperator))
+        {
+            PoseEstimateFollower f = followers[followers.Count - 1];      // one of them is enough: the pair may share a person
+            Undo.RecordObject(f, "Share the operator");
+            f.shareOperator = true;
+            EditorUtility.SetDirty(f);
         }
 
         EditorUtility.SetDirty(lite);
-        EditorUtility.SetDirty(follower);
         EditorSceneManager.MarkSceneDirty(scene);
-        Selection.activeGameObject = capsule;
+        Selection.activeGameObject = bubbles[0];
 
         FasterVoxelPoseLive full = Object.FindFirstObjectByType<FasterVoxelPoseLive>(FindObjectsInactive.Include);
-        Debug.Log($"[PoseEstimateFollower] {(createdLite ? "Created" : "Found")} '{LiteName}' ({lite.cameras.Count} cameras: " +
-                  $"{string.Join(", ", lite.cameras.Where(c => c != null).Select(c => c.name.Trim()))}; volume {lite.volumeSize} m at {(lite.volumeAnchor != null ? lite.volumeAnchor.name : "the world origin")} +{lite.volumeOffset}).\n" +
-                  $"  {(createdFollower ? "Added" : "Found")} PoseEstimateFollower on '{CapsuleName}' (poses from: Auto = the lean estimator while it runs; " +
-                  $"truth avatar for the measurements: {(follower.truthAvatar != null ? follower.truthAvatar.name : "NONE - assign the operator's Animator to see the capsule's error")}).\n" +
-                  (full != null ? $"  '{full.name}' (the full FasterVoxelPoseLive) stays in the scene: while the lean estimator is enabled it is switched off for each Play session, because the server answers one client at a time " +
-                                  "(the scene is not changed). To look at the skeletons again, disable the lean estimator.\n" : "") +
-                  "  Press Play: the capsule goes to the nearest person the model confirms, follows them, and the Console prints what it measured when Play stops (or use the Inspector's Print report).\n" +
-                  "  The scene is marked as changed, not saved.", capsule);
+        string truthText = followers.All(f => f.truthAvatar != null) ? pete != null ? pete.name : "set" : "NONE - assign the operator's Animator to see the error of the capsule";
+        var msg = new System.Text.StringBuilder();
+        msg.AppendLine($"[PoseEstimateFollower] {(createdLite ? "Created" : "Found")} '{LiteName}' ({lite.cameras.Count} cameras: " +
+                       $"{string.Join(", ", lite.cameras.Where(c => c != null).Select(c => c.name.Trim()))}; volume {lite.volumeSize} m at {(lite.volumeAnchor != null ? lite.volumeAnchor.name : "the world origin")} +{lite.volumeOffset}).");
+        msg.AppendLine($"  PoseEstimateFollower: {string.Join("; ", added)} (poses from: Auto = the lean estimator while it runs; truth avatar for the measurements: {truthText}).");
+        if (followers.Count > 1)
+            msg.AppendLine("  Both follow the same operator (Share Operator is on for " + string.Join(", ", followers.Where(f => f.shareOperator).Select(f => f.name)) +
+                           "), each sized to the detected skeleton: the capsule as a capsule, the cylinder as a cylinder.");
+        if (full != null)
+            msg.AppendLine($"  '{full.name}' (the full FasterVoxelPoseLive) stays in the scene: while the lean estimator is enabled it is switched off for each Play session, because the server answers one client at a time " +
+                           "(the scene is not changed). To look at the skeletons again, disable the lean estimator.");
+        msg.AppendLine("  Press Play: they go to the nearest person the model confirms, follow them, and the Console prints what each measured when Play stops (or use the Inspector's Print report).");
+        msg.Append("  The scene is marked as changed, not saved.");
+        Debug.Log(msg.ToString(), bubbles[0]);
     }
 
     [MenuItem("Tools/FasterVoxelPose/Attach pose follower to the selected object")]
@@ -68,7 +96,7 @@ public static class FasterVoxelPoseLiteInstaller
             EditorUtility.SetDirty(go);
         }
         EditorSceneManager.MarkSceneDirty(scene);
-        Debug.Log($"[PoseEstimateFollower] follower on {string.Join(", ", Selection.gameObjects.Select(g => g.name))}. Several followers never take the same person.");
+        Debug.Log($"[PoseEstimateFollower] follower on {string.Join(", ", Selection.gameObjects.Select(g => g.name))}. Several followers never take the same person, unless Share Operator is on for one of them (two objects around the same operator).");
     }
 
     [MenuItem("Tools/FasterVoxelPose/Create the lean estimator only (FasterVoxelPoseLite)")]

@@ -3,7 +3,7 @@ using System.Globalization;
 using UnityEditor;
 using UnityEngine;
 
-// Inspector for PoseEstimateFollower: in Play mode the live numbers that answer "does the capsule keep up with the operator?"
+// Inspector for PoseEstimateFollower: in Play mode the live numbers that answer "does the capsule (or cylinder) keep up with the operator?"
 [CustomEditor(typeof(PoseEstimateFollower))]
 public class PoseEstimateFollowerEditor : Editor
 {
@@ -26,8 +26,10 @@ public class PoseEstimateFollowerEditor : Editor
                 "displays it is put back afterwards: the real objects are rendered by a second, hidden camera and shown over the display (or, " +
                 "where a camera cannot do that, drawn as a flat outline); it goes grey while the operator is not followed. Everywhere else " +
                 "(Scene view, other displays) you see the object itself.\n" +
-                "Fit To Person sizes the capsule to the body it follows, in any pose: a hand held out or up widens / raises it, sitting lowers it. " +
-                "The authored size is where it starts and what it goes back to when nobody is followed.", MessageType.Info);
+                "Fit To Person sizes the object to the body it follows, in any pose: a hand held out widens it; on a capsule a hand held up raises it and sitting lowers it, " +
+                "on a cylinder only the radius follows (its height stays as authored; Fit Height says otherwise). " +
+                "The authored size is where it starts and what it goes back to when nobody is followed. " +
+                "Two objects around the same operator (the capsule and the cylinder): tick Share Operator on them.", MessageType.Info);
         }
 
         DrawDefaultInspector();
@@ -57,8 +59,9 @@ public class PoseEstimateFollowerEditor : Editor
         if (t.FitActive)
         {
             FvpCapsuleFit.Shape s = t.FitShape;
-            EditorGUILayout.LabelField("Capsule size (fitted)", $"radius {F(s.radius, "F2")} m   tip to tip {F(s.top - s.bottom, "F2")} m   tips {F(s.bottom, "F2")} .. {F(s.top, "F2")}" +
-                                                                 (t.FitClamped ? "   AT THE RADIUS LIMIT" : ""));
+            EditorGUILayout.LabelField(t.FitIsCylinder ? "Cylinder size (fitted)" : "Capsule size (fitted)",
+                $"radius {F(s.radius, "F2")} m   " + (t.FitHeightFixed ? $"height as authored {F(s.top - s.bottom, "F2")} m" : $"tip to tip {F(s.top - s.bottom, "F2")} m   tips {F(s.bottom, "F2")} .. {F(s.top, "F2")}") +
+                (t.FitClamped ? "   AT THE RADIUS LIMIT" : "") + (t.FitOutside ? "   A JOINT IS ABOVE / BELOW IT" : ""));
             if (t.FitFrames > 0)
                 EditorGUILayout.LabelField("Whole body inside it", $"{F(100f * t.FitInsideFrames / t.FitFrames, "F1")} %  of {t.FitFrames} frames" +
                                                                     (t.FitShortfallMetres.Count > 0 ? $"   (when not: {F(t.FitShortfallMetres.Percentile(0.5f) * 100f, "F1")} cm short, worst {F(t.FitShortfallMetres.Max * 100f, "F1")})" : ""));

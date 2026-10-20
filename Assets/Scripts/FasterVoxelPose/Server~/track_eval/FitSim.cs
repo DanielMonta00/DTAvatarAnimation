@@ -8,8 +8,8 @@ using UnityEngine;
 // every 100 ms, a capsule that is redrawn 60 times a second. The question: is the body inside the capsule that is drawn, at EVERY frame?
 //
 // "Inside" is not asked of the code under test: it is checked here with two predicates written from the solids themselves (the unit capsule
-// mesh scaled by (R/0.5, sy, R/0.5), and Unity's capsule collider as a distance to a segment), against a full circle of 360 points per
-// ball, not the five the fit uses.
+// or cylinder mesh scaled by (R/0.5, sy, R/0.5), and Unity's capsule collider as a distance to a segment), against a full circle of 360
+// points per ball, not the five the fit uses.
 static class FitSim
 {
     static int fails;
@@ -21,9 +21,11 @@ static class FitSim
 
     // ---------------------------------------------------------------- the solids, from their definitions
     // Unity's built-in capsule mesh: radius 0.5, height 2, centred, axis Y. Scaled by (R / 0.5, sy, R / 0.5).
-    static bool InMesh(FvpCapsuleFit.Shape s, double x, double y)
+    static bool InMesh(FvpCapsuleFit.Shape s, double x, double y, FvpCapsuleFit.Solid solid = FvpCapsuleFit.Solid.Capsule)
     {
         double sy = s.HalfHeight, R = s.radius;
+        if (solid != FvpCapsuleFit.Solid.Capsule)                    // Unity's cylinder mesh: radius 0.5, height 2, flat caps, scaled the same way
+            return Math.Abs(y - s.Centre) <= sy + 1e-9 && x <= R + 1e-9;
         double xl = x * 0.5 / R, yl = (y - s.Centre) / sy;           // back to the unit mesh
         if (Math.Abs(yl) <= 0.5) return xl <= 0.5 + 1e-9;
         return (Math.Abs(yl) - 0.5) * (Math.Abs(yl) - 0.5) + xl * xl <= 0.25 + 1e-9;
@@ -39,7 +41,7 @@ static class FitSim
     }
 
     // Is the whole ball (radius r + extra, at horizontal distance x from the axis, height y) inside both solids? A full circle of points.
-    static bool BallInside(FvpCapsuleFit.Shape s, double x, double y, double r, out double worst)
+    static bool BallInside(FvpCapsuleFit.Shape s, double x, double y, double r, out double worst, FvpCapsuleFit.Solid solid = FvpCapsuleFit.Solid.Capsule)
     {
         worst = 0.0;
         bool ok = true;
@@ -47,7 +49,7 @@ static class FitSim
         {
             double a = i * Math.PI / 180.0;
             double px = Math.Abs(x + r * Math.Cos(a)), py = y + r * Math.Sin(a);
-            if (!(InMesh(s, px, py) && InCollider(s, px, py)))
+            if (!(InMesh(s, px, py, solid) && (solid == FvpCapsuleFit.Solid.CylinderMeshOnly || InCollider(s, px, py))))
             {
                 ok = false;
                 // how far this point is outside, measured as the extra radius that would take it in
@@ -146,9 +148,9 @@ static class FitSim
     static FvpCapsuleSizer NewSizer(float shrink = 0.5f, bool followBottom = false)
         => NewSizerAt(Authored, shrink, followBottom);
 
-    static FvpCapsuleSizer NewSizerAt(FvpCapsuleFit.Shape authored, float shrink, bool followBottom)
+    static FvpCapsuleSizer NewSizerAt(FvpCapsuleFit.Shape authored, float shrink, bool followBottom, FvpCapsuleFit.Solid solid = FvpCapsuleFit.Solid.Capsule)
     {
-        var s = new FvpCapsuleSizer { shrinkSeconds = shrink, followBottom = followBottom };
+        var s = new FvpCapsuleSizer { shrinkSeconds = shrink, followBottom = followBottom, solid = solid };
         s.Reset(authored);
         return s;
     }
@@ -160,7 +162,7 @@ static class FitSim
         for (int i = 0; i < 15; i++)
         {
             double x = Math.Sqrt((b.j[i].x - axis.x) * (b.j[i].x - axis.x) + (b.j[i].z - axis.y) * (b.j[i].z - axis.y));
-            if (!BallInside(s.Current, x, b.j[i].y, FvpCapsuleFit.JointRadius[i], out _)) { ball = i; return false; }
+            if (!BallInside(s.Current, x, b.j[i].y, FvpCapsuleFit.JointRadius[i], out _, s.solid)) { ball = i; return false; }
         }
         return true;
     }
@@ -378,6 +380,314 @@ static class FitSim
             }
             double h = Math.Max(Math.Abs(ends[0].top - ends[2].top), Math.Max(Math.Abs(ends[1].top - ends[2].top), Math.Max(Math.Abs(ends[0].radius - ends[2].radius), Math.Abs(ends[1].radius - ends[2].radius))));
             Check("... and whatever pose came before (once the shrink time has passed)", h < 1e-3, $"worst difference {h * 1000:F3} mm");
+        }
+
+        // ------------------------------------------------------------------ L: a cylinder (CylinderOperatorPete)
+        Console.WriteLine("\nL. the same fit for a CYLINDER (Unity's cylinder mesh, flat caps, with its inscribed CapsuleCollider, or the mesh alone)");
+        {
+            // authored like the scene's: scale (1, 1.9, 0.95) at y 1.48: tips -0.42 .. 3.38, radius 0.5
+            var authoredCyl = new FvpCapsuleFit.Shape { bottom = -0.418f, top = 3.385f, radius = 0.5f };
+            const FvpCapsuleFit.Solid Both = FvpCapsuleFit.Solid.Cylinder, Mesh = FvpCapsuleFit.Solid.CylinderMeshOnly;
+            var cyl = new Dictionary<string, FvpCapsuleFit.Shape>();
+            var cylMesh = new Dictionary<string, FvpCapsuleFit.Shape>();
+            Console.WriteLine($"     {"pose",-22} {"capsule R / tips",-24} {"cylinder + collider",-24} {"cylinder, mesh only",-24}");
+            bool allInside = true; string first = "";
+            foreach (var (name, body) in named)
+            {
+                var sb = NewSizerAt(authoredCyl, 0.5f, true, Both); Settle(sb, body);
+                var sm = NewSizerAt(authoredCyl, 0.5f, true, Mesh); Settle(sm, body);
+                var sc = NewSizerAt(authoredCyl, 0.5f, true); Settle(sc, body);
+                cyl[name] = sb.Current; cylMesh[name] = sm.Current;
+                bool ok = Contained(sb, body, body.Axis, out _) && Contained(sm, body, body.Axis, out _) && !sb.Clamped && !sm.Clamped;
+                if (!ok && allInside) first = name;
+                allInside &= ok;
+                string F(FvpCapsuleFit.Shape q) => $"{q.radius:F2} / {q.bottom:F2}..{q.top:F2}";
+                Console.WriteLine($"     {name,-22} {F(sc.Current),-24} {F(sb.Current),-24} {F(sm.Current),-24}");
+            }
+            Check("every hand-made pose: the whole body is inside the cylinder (mesh and collider; mesh alone)", allInside, allInside ? "all 10 poses, both ways" : "first failure: " + first);
+
+            // the cylinder is never bigger than the capsule that holds the same body, and the mesh alone never bigger than with the collider
+            double Vol(FvpCapsuleFit.Shape q) => q.radius * q.radius * (q.top - q.bottom);
+            bool order = true; string worst = "";
+            foreach (var (name, body) in named)
+            {
+                var sc = NewSizerAt(authoredCyl, 0.5f, true); Settle(sc, body);
+                if (!(Vol(cylMesh[name]) <= Vol(cyl[name]) * 1.0005 && Vol(cyl[name]) <= Vol(sc.Current) * 1.0005)) { order = false; worst = name; }
+            }
+            Check("volume: cylinder mesh alone <= cylinder with collider <= capsule, in every pose", order, order ? "" : "violated for " + worst);
+            Check("the flat caps pay off with a hand up and out: the mesh-only cylinder is lower than the capsule's top",
+                cylMesh["reaching out and up"].top < size["reaching out and up"].top - 0.05f, $"{cylMesh["reaching out and up"].top:F2} vs {size["reaching out and up"].top:F2} m");
+            Check("T-pose: the radius covers the arm span, as for the capsule (0.89 m)", cyl["T-pose"].radius >= 0.89f && cylMesh["T-pose"].radius >= 0.89f, $"R {cyl["T-pose"].radius:F2} / {cylMesh["T-pose"].radius:F2} m");
+            Check("sitting: the top is at least 40 cm lower than standing, like the capsule", cyl["standing, arms down"].top - cyl["sitting on a chair"].top >= 0.40f,
+                $"{cyl["standing, arms down"].top:F2} -> {cyl["sitting on a chair"].top:F2} m");
+
+            // the mesh-only cylinder is the bounding cylinder of the balls: closed form, written here and not asked of the code
+            {
+                Body b = ReachSideHigh();
+                var sm = NewSizerAt(authoredCyl, 0.5f, true, Mesh); Settle(sm, b);
+                double reach = 0, hi = double.MinValue, lo = double.MaxValue, circ = 1.0 / Math.Cos(22.5 * Math.PI / 180.0);
+                Vector2 ax = b.Axis;
+                for (int i = 0; i < 15; i++)
+                {
+                    double x = Math.Sqrt((b.j[i].x - ax.x) * (b.j[i].x - ax.x) + (b.j[i].z - ax.y) * (b.j[i].z - ax.y)), rr = (FvpCapsuleFit.JointRadius[i] + sm.margin) * circ;
+                    reach = Math.Max(reach, x + rr); hi = Math.Max(hi, b.j[i].y + rr); lo = Math.Min(lo, b.j[i].y - rr);
+                }
+                double dR = Math.Abs(sm.Current.radius - reach), dT = Math.Abs(sm.Current.top - (hi + 2 * FvpCapsuleFit.TipClearance)), dB = Math.Abs(sm.Current.bottom - (lo - 2 * FvpCapsuleFit.TipClearance));
+                Check("mesh alone, a hand out and up: exactly the bounding cylinder of the joints' reach + margin", dR < 2e-3 && dT < 2e-3 && dB < 2e-3,
+                    $"R {sm.Current.radius:F3} vs {reach:F3}, top {sm.Current.top:F3} vs {hi + 2 * FvpCapsuleFit.TipClearance:F3}, bottom {sm.Current.bottom:F3} vs {lo - 2 * FvpCapsuleFit.TipClearance:F3}");
+            }
+
+            // random poses, every frame, both ways; and the radius is no bigger than the body needs (3.5 cm of room: the five-point ring is 8 % wide)
+            foreach (var solid in new[] { Both, Mesh })
+            {
+                var s = NewSizerAt(authoredCyl, 0.5f, true, solid);
+                int frames = 0, bad = 0, clamped = 0;
+                double sumR = 0;
+                for (int p = 0; p < 2000; p++)
+                {
+                    Body b = Random().Moved((float)rnd.NextDouble() * 4 - 2, (float)rnd.NextDouble() * 4 - 2);
+                    s.Observe(b.j, null, b.Axis, p * 0.1f);
+                    for (int f = 0; f < 6; f++)
+                    {
+                        s.Step(true, 1f / 60f);
+                        frames++;
+                        if (s.Clamped) { clamped++; continue; }
+                        if (!Contained(s, b, b.Axis, out _)) bad++;
+                    }
+                    sumR += s.Current.radius;
+                }
+                string label = solid == Both ? "with collider" : "mesh alone";
+                Check($"2000 random poses, {label}: the body was inside at every frame", bad == 0, $"{bad} of {frames - clamped} frames outside; {clamped} skipped (more than the maximum radius); mean radius {sumR / 2000:F2} m");
+
+                // not oversized, once settled (while it shrinks it is meant to be bigger than the target): with the same tips, 3.5 cm less radius
+                // (the five-point ring is up to 8 % of a ball wider than the ball) lets a ball, with its margin, out
+                int loose = 0, tested = 0;
+                for (int p = 0; p < 300; p++)
+                {
+                    Body b = Random();
+                    var t = NewSizerAt(authoredCyl, 0.5f, true, solid);
+                    Settle(t, b, 5f);
+                    if (t.Clamped || t.Current.radius <= t.minRadius + 0.04f) continue;
+                    tested++;
+                    var smaller = t.Current; smaller.radius -= 0.035f;
+                    bool anyOut = false;
+                    for (int i = 0; i < 15 && !anyOut; i++)
+                    {
+                        double x = Math.Sqrt((b.j[i].x - b.Axis.x) * (b.j[i].x - b.Axis.x) + (b.j[i].z - b.Axis.y) * (b.j[i].z - b.Axis.y));
+                        if (!BallInside(smaller, x, b.j[i].y, FvpCapsuleFit.JointRadius[i] + t.margin, out _, solid)) anyOut = true;
+                    }
+                    if (!anyOut) loose++;
+                }
+                Check($"300 random poses settled, {label}: not oversized (3.5 cm less radius lets a ball out)", loose == 0, $"{loose} of {tested} fitted shapes had room to spare");
+            }
+
+            // only the skeleton decides: three cylinders authored very differently, and a different history, end up the same
+            {
+                var authoredAs = new[]
+                {
+                    authoredCyl,
+                    new FvpCapsuleFit.Shape { bottom = 5f, top = 9f, radius = 3f },
+                    new FvpCapsuleFit.Shape { bottom = -3f, top = -2.9f, radius = 0.05f },
+                };
+                double worstDiff = 0.0; string worstPose = "";
+                foreach (var solid in new[] { Both, Mesh })
+                    foreach (var (name, body) in named)
+                    {
+                        var shapes = new List<FvpCapsuleFit.Shape>();
+                        foreach (var a in authoredAs) { var s = NewSizerAt(a, 0.5f, true, solid); Settle(s, body, 10f); shapes.Add(s.Current); }
+                        double d = 0.0;
+                        for (int i = 1; i < shapes.Count; i++)
+                            d = Math.Max(d, Math.Max(Math.Abs(shapes[i].radius - shapes[0].radius), Math.Max(Math.Abs(shapes[i].top - shapes[0].top), Math.Abs(shapes[i].bottom - shapes[0].bottom))));
+                        if (d > worstDiff) { worstDiff = d; worstPose = name; }
+                    }
+                Check("only the skeleton decides: three cylinders authored very differently end up the same, both ways", worstDiff < 1e-3, $"worst difference {worstDiff * 1000:F3} mm ({(worstDiff > 0 ? worstPose : "none")})");
+                var ends = new List<FvpCapsuleFit.Shape>();
+                foreach (var before in new Body[] { TPose(), Sitting(), null })
+                {
+                    var s = NewSizerAt(authoredCyl, 0.5f, true, Both);
+                    if (before != null) Settle(s, before, 1f);
+                    Settle(s, Standing(), 10f);
+                    ends.Add(s.Current);
+                }
+                double h = Math.Max(Math.Abs(ends[0].top - ends[2].top), Math.Max(Math.Abs(ends[1].top - ends[2].top), Math.Max(Math.Abs(ends[0].radius - ends[2].radius), Math.Abs(ends[1].radius - ends[2].radius))));
+                Check("... and whatever pose came before (once the shrink time has passed)", h < 1e-3, $"worst difference {h * 1000:F3} mm");
+            }
+
+            // nobody followed: back to the cylinder as authored; grows at once, shrinks slowly
+            {
+                var s = NewSizerAt(authoredCyl, 0.5f, true, Both);
+                Settle(s, TPose());
+                for (int i = 0; i < 400; i++) s.Step(false, 1f / 60f);
+                var c = s.Current;
+                Check("nobody followed: the authored cylinder again", Math.Abs(c.radius - authoredCyl.radius) < 0.01f && Math.Abs(c.top - authoredCyl.top) < 0.01f && Math.Abs(c.bottom - authoredCyl.bottom) < 0.01f, $"R {c.radius:F2}, tips {c.bottom:F2} .. {c.top:F2}");
+                var g = NewSizerAt(authoredCyl, 0.5f, true, Both);
+                Settle(g, Standing());
+                Body up = HandUp();
+                g.Observe(up.j, null, up.Axis, 10f);
+                g.Step(true, 1f / 60f);
+                Check("a hand going up is inside the cylinder in the very next frame", Contained(g, up, up.Axis, out _), $"top {g.Current.top:F2} m");
+            }
+
+            // changing the solid while it runs (the Inspector's tick box) refits at once
+            {
+                var s = NewSizerAt(authoredCyl, 0f, true, Both);
+                Body b = ReachSideHigh();
+                s.Observe(b.j, null, b.Axis, 0f); s.Step(true, 1f / 60f);
+                double both = Vol(s.Current);
+                s.solid = Mesh; s.Step(true, 1f / 60f);
+                for (int i = 0; i < 10; i++) s.Step(true, 1f / 60f);
+                Check("switching to mesh-only while running gives the smaller cylinder", Vol(s.Current) < both * 0.98 && Contained(s, b, b.Axis, out _), $"volume {both:F2} -> {Vol(s.Current):F2} m3");
+            }
+        }
+
+        // ------------------------------------------------------------------ M: a cylinder whose height does not change, only its radius
+        Console.WriteLine("\nM. CylinderOperatorPete as the user wants it: the height and the place on the floor stay as authored, only the RADIUS follows the skeleton");
+        {
+            var authoredCyl = new FvpCapsuleFit.Shape { bottom = -0.418f, top = 3.385f, radius = 0.5f };      // the scene's: floor at -0.40
+            const FvpCapsuleFit.Solid Mesh = FvpCapsuleFit.Solid.CylinderMeshOnly, Both = FvpCapsuleFit.Solid.Cylinder;
+            FvpCapsuleSizer Fixed(FvpCapsuleFit.Shape authored, FvpCapsuleFit.Solid solid, float shrink = 0.5f)
+            {
+                var z = new FvpCapsuleSizer { shrinkSeconds = shrink, followBottom = true, solid = solid, fixedHeight = true };
+                z.Reset(authored);
+                return z;
+            }
+            // the parts of every ball that are between the tips (an ankle's reach goes under the floor: that is not a place a radius could take in)
+            bool ContainedBetweenTips(FvpCapsuleSizer z, Body b, Vector2 axis)
+            {
+                for (int i = 0; i < 15; i++)
+                {
+                    double x = Math.Sqrt((b.j[i].x - axis.x) * (b.j[i].x - axis.x) + (b.j[i].z - axis.y) * (b.j[i].z - axis.y)), r = FvpCapsuleFit.JointRadius[i];
+                    for (int a = 0; a < 360; a++)
+                    {
+                        double px = Math.Abs(x + r * Math.Cos(a * Math.PI / 180.0)), py = b.j[i].y + r * Math.Sin(a * Math.PI / 180.0);
+                        if (py < z.Current.bottom + 1e-6 || py > z.Current.top - 1e-6) continue;
+                        if (!(InMesh(z.Current, px, py, z.solid) && (z.solid == Mesh || InCollider(z.Current, px, py)))) return false;
+                    }
+                }
+                return true;
+            }
+
+            Console.WriteLine($"     {"pose",-22} {"R, mesh only",-14} {"R, + collider",-14} {"R, free height",-16}");
+            bool tipsStay = true, inside = true, noOutside = true; string firstBad = "";
+            var rMesh = new Dictionary<string, float>(); var rBoth = new Dictionary<string, float>(); var rFree = new Dictionary<string, float>();
+            foreach (var (name, body) in named)
+            {
+                var sm = Fixed(authoredCyl, Mesh); Settle(sm, body);
+                var sb = Fixed(authoredCyl, Both); Settle(sb, body);
+                var sf = NewSizerAt(authoredCyl, 0.5f, true, Mesh); Settle(sf, body);
+                rMesh[name] = sm.Current.radius; rBoth[name] = sb.Current.radius; rFree[name] = sf.Current.radius;
+                tipsStay &= sm.Current.top == authoredCyl.top && sm.Current.bottom == authoredCyl.bottom && sb.Current.top == authoredCyl.top && sb.Current.bottom == authoredCyl.bottom;
+                bool ok = ContainedBetweenTips(sm, body, body.Axis) && !sm.Clamped;
+                if (!ok && inside) firstBad = name;
+                inside &= ok;
+                noOutside &= !sm.Outside && !sb.Outside;
+                Console.WriteLine($"     {name,-22} {sm.Current.radius,-14:F2} {sb.Current.radius,-14:F2} {sf.Current.radius,-16:F2}");
+            }
+            Check("every pose: the tips are exactly the authored ones (height and place on the floor never change)", tipsStay, "top 3.385, bottom -0.418, in every pose, both solids");
+            Check("every pose: everything of the body that is between the tips is inside the cylinder", inside, inside ? "all 10 poses" : "first failure: " + firstBad);
+            Check("no joint of any pose is above or below the authored cylinder", noOutside, "");
+            Check("T-pose: the radius covers the arm span (0.89 m)", rMesh["T-pose"] >= 0.89f, $"R {rMesh["T-pose"]:F2} m");
+            Check("a hand straight up does NOT change the cylinder (radius as for standing)", Math.Abs(rMesh["one hand straight up"] - rMesh["standing, arms down"]) < 0.02f, $"{rMesh["standing, arms down"]:F2} -> {rMesh["one hand straight up"]:F2} m");
+            Check("sitting with the legs out widens it, as it widens the free-height one", rMesh["sitting, legs out"] > 1.0f, $"R {rMesh["sitting, legs out"]:F2} m");
+            Check("the radius is the same as the free-height cylinder's whenever the tips don't matter (mesh alone: within 1 cm in every pose)",
+                named.All(n => Math.Abs(rMesh[n.name] - rFree[n.name]) < 0.01f), string.Join(", ", named.Select(n => $"{rMesh[n.name]:F2}/{rFree[n.name]:F2}")));
+            Check("the collider (an inscribed capsule, rounded at the floor-level tip) is NOT asked for when the height is fixed: it would blow the radius up with the feet",
+                rBoth["standing, arms down"] > rMesh["standing, arms down"] + 0.2f && rBoth["sitting on a chair"] >= 1.4f,
+                $"if it were: standing {rBoth["standing, arms down"]:F2} m instead of {rMesh["standing, arms down"]:F2}, sitting {rBoth["sitting on a chair"]:F2} m (the maximum) instead of {rMesh["sitting on a chair"]:F2}");
+
+            // closed form for the mesh alone: the farthest joint's reach + margin (a ring point at the joint's own height), at least the minimum radius
+            {
+                Body b = ReachSideHigh();
+                var sm = Fixed(authoredCyl, Mesh); Settle(sm, b);
+                double reach = 0, circ = 1.0 / Math.Cos(22.5 * Math.PI / 180.0);
+                for (int i = 0; i < 15; i++)
+                {
+                    double x = Math.Sqrt((b.j[i].x - b.Axis.x) * (b.j[i].x - b.Axis.x) + (b.j[i].z - b.Axis.y) * (b.j[i].z - b.Axis.y));
+                    reach = Math.Max(reach, x + (FvpCapsuleFit.JointRadius[i] + sm.margin) * circ);
+                }
+                Check("mesh alone: the radius is the farthest joint's distance from the axis + its reach + margin (closed form)", Math.Abs(sm.Current.radius - Math.Max(reach, sm.minRadius)) < 2e-3, $"R {sm.Current.radius:F3} vs {reach:F3}");
+            }
+
+            // random poses, every frame: inside, tips never move, and the radius is no bigger than needed
+            foreach (var solid in new[] { Mesh })
+            {
+                var z = Fixed(authoredCyl, solid);
+                int frames = 0, bad = 0, clamped = 0; bool moved = false; double sumR = 0;
+                for (int p = 0; p < 2000; p++)
+                {
+                    Body b = Random().Moved((float)rnd.NextDouble() * 4 - 2, (float)rnd.NextDouble() * 4 - 2);
+                    z.Observe(b.j, null, b.Axis, p * 0.1f);
+                    for (int f = 0; f < 6; f++)
+                    {
+                        z.Step(true, 1f / 60f);
+                        frames++;
+                        if (z.Current.top != authoredCyl.top || z.Current.bottom != authoredCyl.bottom) moved = true;
+                        if (z.Clamped) { clamped++; continue; }
+                        if (!ContainedBetweenTips(z, b, b.Axis)) bad++;
+                    }
+                    sumR += z.Current.radius;
+                }
+                string label = solid == Mesh ? "mesh alone" : "with collider";
+                Check($"2000 random poses, {label}: inside at every frame, the tips never moved", bad == 0 && !moved, $"{bad} of {frames - clamped} frames outside; tips moved: {moved}; {clamped} skipped (more than the maximum radius); mean radius {sumR / 2000:F2} m");
+
+                int loose = 0, tested = 0;
+                for (int p = 0; p < 300; p++)
+                {
+                    Body b = Random();
+                    var t = Fixed(authoredCyl, solid); Settle(t, b, 5f);
+                    if (t.Clamped || t.Current.radius <= t.minRadius + 0.04f) continue;
+                    tested++;
+                    var smaller = t.Current; smaller.radius -= 0.035f;
+                    bool anyOut = false;
+                    for (int i = 0; i < 15 && !anyOut; i++)
+                    {
+                        double x = Math.Sqrt((b.j[i].x - b.Axis.x) * (b.j[i].x - b.Axis.x) + (b.j[i].z - b.Axis.y) * (b.j[i].z - b.Axis.y)), r = FvpCapsuleFit.JointRadius[i] + t.margin;
+                        for (int a = 0; a < 360 && !anyOut; a++)
+                        {
+                            double px = Math.Abs(x + r * Math.Cos(a * Math.PI / 180.0)), py = b.j[i].y + r * Math.Sin(a * Math.PI / 180.0);
+                            if (py < smaller.bottom + 1e-6 || py > smaller.top - 1e-6) continue;
+                            if (!(InMesh(smaller, px, py, solid) && (solid == Mesh || InCollider(smaller, px, py)))) anyOut = true;
+                        }
+                    }
+                    if (!anyOut) loose++;
+                }
+                Check($"300 random poses settled, {label}: not oversized (3.5 cm less radius lets a ball out)", loose == 0, $"{loose} of {tested} fitted radii had room to spare");
+            }
+
+            // only the skeleton decides the radius: whatever the radius was authored as, the same joints give the same radius
+            {
+                double worstDiff = 0.0; string worstPose = "";
+                foreach (var (name, body) in named)
+                {
+                    var radii = new List<float>();
+                    foreach (float authoredR in new[] { 0.5f, 3f, 0.05f })
+                    {
+                        var z = Fixed(new FvpCapsuleFit.Shape { bottom = authoredCyl.bottom, top = authoredCyl.top, radius = authoredR }, Mesh);
+                        Settle(z, body, 10f);
+                        radii.Add(z.Current.radius);
+                    }
+                    double d = Math.Max(Math.Abs(radii[1] - radii[0]), Math.Abs(radii[2] - radii[0]));
+                    if (d > worstDiff) { worstDiff = d; worstPose = name; }
+                }
+                Check("only the skeleton decides the radius: authored as 0.5, 3 or 0.05 m, the same joints give the same radius", worstDiff < 1e-3, $"worst difference {worstDiff * 1000:F3} mm ({(worstDiff > 0 ? worstPose : "none")})");
+            }
+
+            // a joint above the cylinder cannot be helped by a radius; it is flagged, the radius stays sane
+            {
+                var z = Fixed(authoredCyl, Mesh);
+                Body b = Standing();
+                for (int i = 0; i < 15; i++) b.j[i] += Vector3.up * 3.2f;                 // 3.2 m up: head and arms over the top tip
+                Settle(z, b, 1f);
+                Check("a person above the cylinder's top is flagged (Outside) and the radius stays finite", z.Outside && !float.IsNaN(z.Current.radius) && z.Current.radius <= z.maxRadius, $"outside {z.Outside}, R {z.Current.radius:F2}");
+            }
+
+            // nobody followed: back to the authored radius
+            {
+                var z = Fixed(authoredCyl, Mesh);
+                Settle(z, TPose());
+                for (int i = 0; i < 400; i++) z.Step(false, 1f / 60f);
+                Check("nobody followed: the authored radius again", Math.Abs(z.Current.radius - authoredCyl.radius) < 0.01f && z.Current.top == authoredCyl.top, $"R {z.Current.radius:F2}");
+            }
         }
 
         // ------------------------------------------------------------------ J: a person standing still, an estimator with noise

@@ -92,16 +92,18 @@ public sealed class FvpDisplayLayer
         }
     }
 
-    const int Samples = 24;                  // points on the limb circle of each end sphere of a capsule
+    const int Samples = 24;                  // points on the limb circle of each end sphere of a capsule, and on each ring of a cylinder
+    const int Rings = 5;                     // rings of a cylinder, rims included: a tall cylinder's sides bow under the lens, a chord between the rims would cut them
+    const int MaxPoints = Rings * Samples;
 
     readonly string name;
     readonly int sortingOrder;
     readonly List<View> views = new List<View>();
     readonly List<Camera> wantedBuf = new List<Camera>();
-    readonly Vector2[] pts = new Vector2[2 * Samples];
-    readonly Vector2[] hull = new Vector2[2 * Samples + 2];
-    readonly Vector2[] clipA = new Vector2[2 * Samples + 16];
-    readonly Vector2[] clipB = new Vector2[2 * Samples + 16];
+    readonly Vector2[] pts = new Vector2[MaxPoints];
+    readonly Vector2[] hull = new Vector2[MaxPoints + 2];
+    readonly Vector2[] clipA = new Vector2[MaxPoints + 16];
+    readonly Vector2[] clipB = new Vector2[MaxPoints + 16];
 
     public IReadOnlyList<View> Views => views;
     public int Count => views.Count;
@@ -202,10 +204,35 @@ public sealed class FvpDisplayLayer
     // Returns the number of vertices (0: not in view) and the polygon in `poly`, valid until the next call. A camera inside the capsule, or one
     // that sees none of it, gives 0.
     public int CapsuleOutline(View v, Matrix4x4 localToWorld, Matrix4x4 worldToLocal, Vector3 centre, float rho, float half, out Vector2[] poly)
+        => Outline(v, localToWorld, worldToLocal, centre, rho, half, false, out poly);
+
+    // The same for a cylinder in local space: axis along local Y through `centre`, radius `rho`, FLAT caps at `half` above and below the centre.
+    // A cylinder is the convex hull of its two rim circles, so its silhouette is the hull of their projections (a capsule's is the hull of the
+    // limb circles of its end spheres); rings between the rims keep a tall cylinder's sides, which bow under the lens, inside the hull. A camera inside it, or one that sees none of it, gives 0.
+    public int CylinderOutline(View v, Matrix4x4 localToWorld, Matrix4x4 worldToLocal, Vector3 centre, float rho, float half, out Vector2[] poly)
+        => Outline(v, localToWorld, worldToLocal, centre, rho, half, true, out poly);
+
+    int Outline(View v, Matrix4x4 localToWorld, Matrix4x4 worldToLocal, Vector3 centre, float rho, float half, bool flat, out Vector2[] poly)
     {
         poly = clipB;
         Vector3 eye = worldToLocal.MultiplyPoint3x4(v.cam.transform.position);
         int n = 0;
+        if (flat)
+        {
+            Vector3 rel = eye - centre;
+            if (Mathf.Abs(rel.y) < half * 1.02f && new Vector2(rel.x, rel.z).magnitude < rho * 1.02f) return 0;      // the camera is inside
+            for (int ring = 0; ring < Rings; ring++)
+            {
+                Vector3 c = centre + Mathf.Lerp(-half, half, ring / (float)(Rings - 1)) * Vector3.up;
+                for (int k = 0; k < Samples; k++)
+                {
+                    float ang = k * (Mathf.PI * 2f / Samples);
+                    Vector3 p = localToWorld.MultiplyPoint3x4(c + new Vector3(Mathf.Cos(ang), 0f, Mathf.Sin(ang)) * rho);
+                    if (TryProject(v, p, out Vector2 uv)) pts[n++] = uv;
+                }
+            }
+            return ClipHull(n);
+        }
         for (int end = 0; end < 2; end++)
         {
             Vector3 c = centre + (end == 0 ? -half : half) * Vector3.up;
@@ -224,6 +251,12 @@ public sealed class FvpDisplayLayer
                 if (TryProject(v, p, out Vector2 uv)) pts[n++] = uv;
             }
         }
+        return ClipHull(n);
+    }
+
+    // The hull of pts[0..n) clipped to the image rectangle: 0 <= x <= 1, 0 <= y <= 1. Returns the vertex count (0: nothing in view), polygon in clipB.
+    int ClipHull(int n)
+    {
         if (n < 3) return 0;
 
         int h = ConvexHull(pts, n, hull);

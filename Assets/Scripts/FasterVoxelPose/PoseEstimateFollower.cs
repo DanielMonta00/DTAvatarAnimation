@@ -8,7 +8,7 @@ using UnityEngine.Rendering;
 
 // Moves this object with the operator as the pose estimators SEE them, never as the scene knows them: the position comes from the people
 // a pose model finds in the camera images (FasterVoxelPoseLite, FasterVoxelPose or ViTPose), so it works exactly as it would with
-// real cameras. Put it on CapsuleOperatorPete (Tools > FasterVoxelPose > Real-time operator capsule does it).
+// real cameras. Put it on CapsuleOperatorPete and CylinderOperatorPete (Tools > FasterVoxelPose > Real-time operator capsule does it).
 //
 //   cameras --> pose model (people, ~100-300 ms old) --> OperatorTrack (which one is the operator, filter, extrapolation) --> this object
 //
@@ -22,8 +22,8 @@ using UnityEngine.Rendering;
 // inside the capsule. That is the answer to "can this be done from the images in real time": see BuildReport / the Inspector.
 //
 // The position follows the operator on the floor plane. Its SIZE follows the detected body: with Fit To Person on, the radius and the two
-// tips are those of the smallest capsule that has the whole detected skeleton inside, whatever the pose (a hand held out or up, sitting,
-// crouching), computed from the pose model's joints alone: see PoseEstimateFollower.Fit.cs and FvpCapsuleFit.
+// tips are those of the smallest capsule (or, on Unity's cylinder, cylinder) that has the whole detected skeleton inside, whatever the pose
+// (a hand held out or up, sitting, crouching), computed from the pose model's joints alone: see PoseEstimateFollower.Fit.cs and FvpCapsuleFit.
 [DisallowMultipleComponent]
 [DefaultExecutionOrder(1000)]   // after the Animators, RokokoFramePlacement and the other LateUpdates: the truth is read for the frame the cameras saw
 public sealed partial class PoseEstimateFollower : MonoBehaviour
@@ -40,6 +40,10 @@ public sealed partial class PoseEstimateFollower : MonoBehaviour
 
     public enum LostBehaviour { HoldLastPosition = 0, ReturnHome = 1 }
 
+    public enum FitShapeChoice { Auto = 0, Capsule = 1, Cylinder = 2 }
+
+    public enum FitHeightChoice { Auto = 0, FromSkeleton = 1, AsAuthored = 2 }
+
     [Header("Where the poses come from")]
     [Tooltip("Auto: FasterVoxelPoseLite if it is running, else FasterVoxelPose, else ViTPose. FasterVoxelPose / ViTPose only deliver while their scene runs live (not paused or rewound).")]
     public SourceChoice source = SourceChoice.Auto;
@@ -53,22 +57,30 @@ public sealed partial class PoseEstimateFollower : MonoBehaviour
     [Range(1, 6)] public int confirmEstimates = 2;
     [Tooltip("An estimated person needs at least this many valid joints of the anchor to count.")]
     [Range(1, 6)] public int minAnchorJoints = 3;
+    [Tooltip("Several followers normally take different people (a person is followed by one of them). On: this follower may follow a person that another follower already follows, and lets the others follow the person it follows. For two objects around the SAME operator (CapsuleOperatorPete and CylinderOperatorPete): if either of two followers has it on, they may share.")]
+    public bool shareOperator = false;
 
     [Header("Where the object goes")]
     public AnchorKind anchor = AnchorKind.Torso;
     [Tooltip("Added to the followed point on the floor plane (world X, Z), metres.")]
     public Vector2 offset = Vector2.zero;
 
-    [Header("Size of the capsule")]
-    [Tooltip("Size this object to the person it follows, so that the whole body (a hand held out or up, sitting, crouching) is inside whatever the pose. The size is a function of the skeleton the pose model detected and nothing else: not the scene's real operator (Truth Avatar only measures), not the scene's colliders. The capsule's axis stays on the followed point. Works on an upright capsule (a CapsuleCollider along Y, or Unity's capsule mesh); children (a bigger outer bubble) scale with it. Off: the size stays as authored. While nobody is followed it goes back to the authored size.")]
+    [Header("Size of the capsule / cylinder")]
+    [Tooltip("Size this object to the person it follows, so that the whole body (a hand held out or up, sitting, crouching) is inside whatever the pose. The size is a function of the skeleton the pose model detected and nothing else: not the scene's real operator (Truth Avatar only measures), not the scene's colliders. The axis stays on the followed point. Works on an upright capsule (a CapsuleCollider along Y, or Unity's capsule mesh) or cylinder (Unity's cylinder mesh); the fitted shape is round (one radius), children (a bigger outer bubble) scale with it. Off: the size stays as authored. While nobody is followed it goes back to the authored size.")]
     public bool fitToPerson = true;
+    [Tooltip("Auto: a cylinder when the mesh is Unity's cylinder (CylinderOperatorPete), else a capsule (Unity's capsule mesh, or a CapsuleCollider along Y). Say which when this object has another mesh of that shape (radius 0.5, height 2, axis Y before scaling).")]
+    public FitShapeChoice fitShape = FitShapeChoice.Auto;
+    [Tooltip("What changes with the detected body. Auto: a capsule changes its radius AND its height (both tips), a cylinder only its RADIUS (its height and its place on the floor stay as authored). FromSkeleton: both tips follow the skeleton. AsAuthored: only the radius follows.")]
+    public FitHeightChoice fitHeight = FitHeightChoice.Auto;
+    [Tooltip("Cylinder only. Off (default): only the visible cylinder has to contain the body, so the radius is how far the body reaches from the axis (plus the margin). On: the body must also be inside the CapsuleCollider that comes with a Unity cylinder, a capsule inscribed in it whose rounded ends cut the corners: with the feet near the floor, at the cylinder's lower end, that takes a much bigger radius, so it is only used when the height is fitted too (Fit Height: From Skeleton). A cylinder without a collider is always fitted on its mesh alone.")]
+    public bool fitInsideCollider = false;
     [Tooltip("Metres of clearance around every joint, on top of how far the body reaches around it (14 cm around a wrist, 15 around an ankle, 17 around the nose): the error of the estimate and of the capsule's place, and the time between two estimates.")]
     [Range(0f, 0.4f)] public float fitMargin = 0.12f;
-    [Tooltip("The capsule is never narrower than this.")]
+    [Tooltip("The object is never narrower than this.")]
     [Range(0.1f, 1f)] public float fitMinRadius = 0.30f;
     [Tooltip("... and never wider than this: a joint of a bad estimate far from the body must not make a room-sized bubble. A body that needs more is flagged (Clamped, in the report) and sticks out.")]
     [Range(0.5f, 3f)] public float fitMaxRadius = 1.5f;
-    [Tooltip("Tip to tip, the least the capsule is tall (a person lying down).")]
+    [Tooltip("Tip to tip, the least the capsule is tall (a person lying down). Not used when the height stays as authored.")]
     [Range(0.3f, 2f)] public float fitMinHeight = 0.6f;
     [Tooltip("The capsule grows in the frame a limb goes out, and shrinks over this long when it comes back (a wrist that flickers in and out of the estimate must not make the capsule flicker). 0 = shrinks at once.")]
     [Range(0f, 3f)] public float fitShrinkSeconds = 0.5f;
@@ -490,6 +502,7 @@ public sealed partial class PoseEstimateFollower : MonoBehaviour
         {
             PoseEstimateFollower f = Active[i];
             if (f == this || f.src == null || !ReferenceEquals(f.src, src)) continue;
+            if (shareOperator || f.shareOperator) continue;      // two objects around the same operator
             if (f.track.Current != OperatorTrack.State.Searching && f.track.LockedId == id) return true;
         }
         return false;
