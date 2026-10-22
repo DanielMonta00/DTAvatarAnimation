@@ -158,6 +158,16 @@ public static class CalibratedCameraInstaller
     public static void FabricatePlaceholderCalibration()
     {
         AssetDatabase.Refresh();
+
+        // The file this writes now holds the real PTZCalibration poses for cam103 / cam120 (2026-10-21); never overwrite a calibration with fabricated values.
+        string existing = $"{PlaceholderDir}/camera_extrinsics.json";
+        if (File.Exists(existing) && Regex.IsMatch(File.ReadAllText(existing), "\"calibrated\"\\s*:\\s*true"))
+        {
+            EditorUtility.DisplayDialog("Placeholder calibration",
+                $"{existing} already holds real (calibrated:true) extrinsics; not overwriting them with placeholders.", "OK");
+            return;
+        }
+
         Scene scene = SceneManager.GetActiveScene();
         Transform frame = FindByName(scene, FrameName);
         if (frame == null)
